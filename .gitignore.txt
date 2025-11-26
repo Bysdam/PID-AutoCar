@@ -1,0 +1,22 @@
+# Build folders (ignore all compiled output)
+Debug/
+Release/
+
+# STM32CubeIDE metadata (regenerated automatically)
+.metadata/
+.settings/
+
+# Object files and intermediates
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+
+# Backup folders
+backup/
+
+# Eclipse/CubeIDE workspace junk
+*.launch
+*.log
