@@ -123,9 +123,10 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    /* USER CODE END WHILE */
 	  HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
 	  HAL_Delay(500);
+    /* USER CODE END WHILE */
+
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -319,6 +320,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
+  /*Configure GPIO pins : left_Pin PA4 */
+  GPIO_InitStruct.Pin = left_Pin|GPIO_PIN_4;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
   /*Configure GPIO pins : PB8 PB9 */
   GPIO_InitStruct.Pin = GPIO_PIN_8|GPIO_PIN_9;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
@@ -340,27 +347,85 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
     // 1. Verify the Trigger (Was it TIM2?)
     if (htim->Instance == TIM2)
-    {
-        // 2. Calculate New Speed (Ramping Logic)
-        // Add step size (e.g., +10 speed units every 10ms)
-        current_speed += (10 * ramp_direction);
+    {  static int game_over = 0;
+    	if (game_over == 1)
+    	        {
 
-        // 3. Safety Limits & Reversing logic
-        if (current_speed >= 1000)
-        {
-            current_speed = 1000;
-            ramp_direction = -1; // Start slowing down
-        }
-        else if (current_speed <= 0)
-        {
-            current_speed = 0;
-            ramp_direction = 1; // Start speeding up
-        }
+		// cut the speed since the car has reached the destination
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 0);
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 0);
 
-        // 4. Apply to Hardware (Write to PWM Registers)
-        // We use the macro for speed/efficiency
-        __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, current_speed); // Right
-        __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, current_speed); // Left
+    	            return; // Exit the function immediately
+    	        }
+    	// 1. Read Sensors (PA3 Left, PA4 Right)
+    	        int s_Left = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_3);
+    	        int s_Right = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_4);
+    	        int speed_L = 0;
+				int speed_R = 0;
+
+				// 2. Logic: Keep the line between the sensors
+
+				// CASE: On Track (Go Straight)
+				if (s_Left == 0 && s_Right == 0) {
+					speed_L = 900;
+					speed_R = 900;
+				}
+				// CASE: Drifting Right (Turn Left)
+				else if (s_Left == 1 && s_Right == 0) {
+					speed_L = 200; // Drag the left wheel
+					speed_R = 900; // Push the right wheel
+				}
+				// CASE: Drifting Left (Turn Right)
+				else if (s_Left == 0 && s_Right == 1) {
+					speed_L = 900; // Push the left wheel
+					speed_R = 200; // Drag the right wheel
+				}
+				// CASE: Lost (Stop)
+				else {
+
+
+				game_over = 1;
+				// --- STEP 1: ACTIVE BRAKING (REVERSE THRUST) ---
+				// Briefly fire the motors BACKWARDS to kill momentum instantly.
+
+				// Set Direction to REVERSE (Adjust pins based on your wiring!)
+				// Left Motor Reverse:
+				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
+				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
+
+				// Right Motor Reverse:
+				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET);
+				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
+
+				// Set Full Power for the "Kick"
+				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 700);
+				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 700);
+
+				// Wait a tiny fraction of a second (Blocking delay is okay here because game is over)
+				// Start with 50ms. If it still slides, try 100ms.
+				// If it starts driving backwards, reduce it!
+
+				HAL_Delay(200);
+
+
+				// 2. Set ALL Direction Pins to HIGH + max speed to achieve magnetic brake (Short Circuit Brake)
+				// Left Motor (PA1, PA2) -> HIGH, HIGH
+				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
+				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
+
+				// Right Motor (PB8, PB9) -> HIGH, HIGH
+				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
+				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
+				speed_L = 1000;
+				speed_R = 1000;
+				HAL_Delay(500);
+
+				}
+
+				// 3. Apply Speed
+				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, speed_R);
+				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, speed_L);
+
     }
 }
 
