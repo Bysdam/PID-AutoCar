@@ -74,7 +74,8 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+	__HAL_RCC_AFIO_CLK_ENABLE();
+	__HAL_AFIO_REMAP_SWJ_NOJTAG();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -192,7 +193,7 @@ static void MX_TIM2_Init(void)
   htim2.Instance = TIM2;
   htim2.Init.Prescaler = 7199;
   htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim2.Init.Period = 99;
+  htim2.Init.Period = 9;
   htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
   htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
   if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
@@ -320,8 +321,14 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : left_Pin PA4 */
-  GPIO_InitStruct.Pin = left_Pin|GPIO_PIN_4;
+  /*Configure GPIO pins : PB14 PB15 PB4 */
+  GPIO_InitStruct.Pin = GPIO_PIN_14|GPIO_PIN_15|GPIO_PIN_4;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PA8 */
+  GPIO_InitStruct.Pin = GPIO_PIN_8;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
@@ -341,91 +348,181 @@ static void MX_GPIO_Init(void)
 /* USER CODE BEGIN 4 */
 
 
-// The "Response" Function
-// This code executes exactly every 10ms
+// Define states for the "Stopping Machine"
+#define STATE_DRIVING 0
+#define STATE_BRAKING 1
+#define STATE_LOCKED  2
+#define STATE_DONE    3
+#define STATE_TURNING 4
+
+// Turn Directions
+#define TURN_RIGHT 0
+#define TURN_LEFT  1
+
+
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    // 1. Verify the Trigger (Was it TIM2?)
+    // Run this logic at 1kHz (Every 1ms)
     if (htim->Instance == TIM2)
-    {  static int game_over = 0;
-    	if (game_over == 1)
-    	        {
+    {
+        static int state = STATE_DRIVING;
+        static int timer = 0; // Counts milliseconds
+        static int turn_dir = TURN_RIGHT;
 
-		// cut the speed since the car has reached the destination
-					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 0);
-					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 0);
 
-    	            return; // Exit the function immediately
-    	        }
-    	// 1. Read Sensors (PA3 Left, PA4 Right)
-    	        int s_Left = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_3);
-    	        int s_Right = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_4);
-    	        int speed_L = 0;
-				int speed_R = 0;
+        // 1. READ SENSORS
+        int s_LeftIn = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_4);
+        int s_RightIn = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_8);
+        int s_OuterR = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15); // Outer Sensor (right)
+        int s_OuterL   = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_14);
+        // --- STATE MACHINE LOGIC ---
 
-				// 2. Logic: Keep the line between the sensors
+        switch (state) {
 
-				// CASE: On Track (Go Straight)
-				if (s_Left == 0 && s_Right == 0) {
-					speed_L = 900;
-					speed_R = 900;
+            case STATE_DRIVING:
+
+
+				if (timer < 200){
+				// --- 4. DRIVING LOGIC ---
+				// increase the timer
+					timer++;
+				if (s_LeftIn == 0 && s_RightIn == 0) {
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 750);
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 750);
 				}
-				// CASE: Drifting Right (Turn Left)
-				else if (s_Left == 1 && s_Right == 0) {
-					speed_L = 200; // Drag the left wheel
-					speed_R = 900; // Push the right wheel
+				else if (s_LeftIn == 1 && s_RightIn == 0) {
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 700);
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 500);
 				}
-				// CASE: Drifting Left (Turn Right)
-				else if (s_Left == 0 && s_Right == 1) {
-					speed_L = 900; // Push the left wheel
-					speed_R = 200; // Drag the right wheel
+				else if (s_LeftIn == 0 && s_RightIn == 1) {
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 500);
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 700);
 				}
-				// CASE: Lost (Stop)
+				else if (s_LeftIn == 1 && s_RightIn == 1) {
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 750); // Go Straight!
+					__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 750);
+				                }
+				}
 				else {
+					// --- 1. STOP TRIGGER (The Cross) ---
+				// If BOTH Outer Sensors see Black, it is a finish line/intersection.
+				if (s_OuterL == 1 && s_OuterR == 1) {
+					state = STATE_BRAKING;
+					timer = 0;
+						}
 
+				// --- 2. LEFT TURN TRIGGER ---
+				else if (s_OuterL == 1) {
+					state = STATE_TURNING;
+					turn_dir = TURN_LEFT; // Remember Left
+					timer = 0;
+						}
 
-				game_over = 1;
-				// --- STEP 1: ACTIVE BRAKING (REVERSE THRUST) ---
-				// Briefly fire the motors BACKWARDS to kill momentum instantly.
+				// --- 3. RIGHT TURN TRIGGER ---
+				else if (s_OuterR == 1) {
+					state = STATE_TURNING;
+					turn_dir = TURN_RIGHT; // Remember Right
+					timer = 0;
+						}
+				}
+				break;
 
-				// Set Direction to REVERSE (Adjust pins based on your wiring!)
-				// Left Motor Reverse:
-				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
-				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
-
-				// Right Motor Reverse:
-				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET);
-				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
-
-				// Set Full Power for the "Kick"
-				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 700);
-				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 700);
-
-				// Wait a tiny fraction of a second (Blocking delay is okay here because game is over)
-				// Start with 50ms. If it still slides, try 100ms.
-				// If it starts driving backwards, reduce it!
-
-				HAL_Delay(200);
-
-
-				// 2. Set ALL Direction Pins to HIGH + max speed to achieve magnetic brake (Short Circuit Brake)
-				// Left Motor (PA1, PA2) -> HIGH, HIGH
-				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
-				HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
-
-				// Right Motor (PB8, PB9) -> HIGH, HIGH
-				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
-				HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
-				speed_L = 1000;
-				speed_R = 1000;
-				HAL_Delay(500);
-
+            case STATE_TURNING:
+			if (turn_dir == TURN_RIGHT) {
+					// SPIN RIGHT (Left Fwd, Right Rev)
+					HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);   // L Fwd
+					HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_RESET);
+					HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET); // R Rev
+					HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
+				}
+				else {
+					// SPIN LEFT (Left Rev, Right Fwd)
+					HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET); // L Rev
+					HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
+					HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);   // R Fwd
+					HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET);
 				}
 
-				// 3. Apply Speed
-				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, speed_R);
-				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, speed_L);
+				// Set Speed for Turning
+				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 800);
+				__HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 800);
 
+				timer++;
+
+				// A. BLIND SPIN (Clear the marker)
+				if (timer < 300) {
+					// Just spin...
+				}
+				else {
+				// Logic: If turning Right, look for line with Left Sensor
+				//        If turning Left, look for line with Right Sensor
+				int line_found = 0;
+
+				if (turn_dir == TURN_RIGHT && s_LeftIn == 1) line_found = 1;
+				if (turn_dir == TURN_LEFT  && s_RightIn == 1) line_found = 1;
+
+				// CHECK CLEARANCE (Ensure Outer sensor is back on White)
+
+
+
+				if (line_found == 1 ) {
+					state = STATE_DRIVING;
+					timer = 0;
+
+					// Reset Motors to Forward
+					HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
+					HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_RESET);
+					HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_SET);
+					HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_RESET);
+					}
+				}
+				break;
+
+            	case STATE_BRAKING:
+						// --- ACTIVE BRAKING (REVERSE KICK) ---
+                // Set Reverse Pins
+                HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
+                HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
+                HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8, GPIO_PIN_RESET);
+                HAL_GPIO_WritePin(GPIOB, GPIO_PIN_9, GPIO_PIN_SET);
+
+                // Full Power
+                __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 1000);
+                __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 1000);
+
+                timer++; // Count 1ms
+
+                // HOW LONG TO KICK? (Try 75ms)
+                if (timer >= 75) {
+                    state = STATE_LOCKED;
+                    timer = 0;
+                }
+                break;
+
+            case STATE_LOCKED:
+                // --- MAGNETIC LOCK ---
+                // Set High/High
+                HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1|GPIO_PIN_2, GPIO_PIN_SET);
+                HAL_GPIO_WritePin(GPIOB, GPIO_PIN_8|GPIO_PIN_9, GPIO_PIN_SET);
+
+                // Full Power
+                __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 1000);
+                __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 1000);
+
+                timer++;
+
+                // Hold lock for 500ms
+                if (timer >= 500) {
+                    state = STATE_DONE;
+                }
+                break;
+
+            case STATE_DONE:
+                // --- RELAX ---
+                __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, 0);
+                __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 0);
+                break;
+        }
     }
 }
 
